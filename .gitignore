@@ -4,3 +4,4 @@
 .shosai/
 .shosai-trash/
 *.shosai-tmp
+.env

@@ -1,0 +1,19 @@
+[package]
+name = "shosai-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shosai-core = { path = "../shosai-core", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = ["math"]
+# 數學式用 Typst 排成 SVG。只看小說的話可以關掉，編譯快很多、執行檔也小
+math = ["shosai-core/pdf"]

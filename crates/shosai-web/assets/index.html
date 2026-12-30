@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#e9e4da">
+<title>書齋</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="shelf">
+  <header class="shelf-head">
+    <nav id="crumbs" aria-label="位置"></nav>
+    <button class="btn" data-act="settings">文字設定</button>
+  </header>
+  <main id="shelf-body"></main>
+</div>
+
+<div id="reader" hidden>
+  <header class="bar" id="topbar">
+    <button class="btn" data-act="home" aria-label="回到書櫃">‹ 書櫃</button>
+    <span id="bar-title"></span>
+    <button class="btn" data-act="toc">目錄</button>
+    <button class="btn" data-act="settings" aria-label="文字設定">Aa</button>
+    <button class="btn" data-act="full">全螢幕</button>
+  </header>
+  <div id="stage" tabindex="-1"></div>
+  <div id="scroller" tabindex="-1" hidden><article id="article"></article><footer id="chapter-nav">
+    <button class="btn" data-act="prev">上一章</button><button class="btn" data-act="next">下一章</button>
+  </footer></div>
+  <footer id="status"><button id="st-left" data-act="toc" aria-label="目錄"></button><span id="st-right"></span></footer>
+</div>
+
+<div id="scrim" hidden></div>
+<aside id="toc" class="panel" hidden aria-label="目錄"></aside>
+<section id="settings" class="panel" hidden aria-label="文字設定">
+  <h2>文字設定</h2>
+  <div class="row"><span>版面</span><div class="seg" data-set="mode">
+    <button value="v">直排</button><button value="h">橫排</button><button value="scroll">捲動</button></div></div>
+  <div class="row"><span>字級</span><div class="step" data-step="size"><button value="-1" aria-label="縮小">－</button><output></output><button value="1" aria-label="放大">＋</button></div></div>
+  <div class="row"><span>行距</span><div class="step" data-step="lh"><button value="-0.1" aria-label="縮小行距">－</button><output></output><button value="0.1" aria-label="放大行距">＋</button></div></div>
+  <div class="row"><span>段首縮排</span><div class="seg" data-set="indent">
+    <button value="0">不縮排</button><button value="1">一字</button><button value="2">兩字</button></div></div>
+  <div class="row"><span>字體</span><div class="seg" data-set="font">
+    <button value="serif">明體</button><button value="sans">黑體</button></div></div>
+  <div class="row"><span>橫放時雙頁</span><div class="seg" data-set="spread">
+    <button value="1">開</button><button value="0">關</button></div></div>
+  <div class="row"><span>翻頁動畫</span><div class="seg" data-set="anim">
+    <button value="1">開</button><button value="0">關</button></div></div>
+  <div class="row"><span>顏色</span><div class="seg" data-set="theme">
+    <button value="auto">跟隨系統</button><button value="light">淺色</button><button value="dark">深色</button></div></div>
+</section>
+<div id="lightbox" hidden role="dialog" aria-label="插圖"><img alt=""></div>
+<div id="toast" hidden role="status"><span></span><button class="btn">跳過去</button><button class="btn" aria-label="關閉">✕</button></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

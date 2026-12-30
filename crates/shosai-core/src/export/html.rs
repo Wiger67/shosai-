@@ -64,7 +64,27 @@ pub fn markdown_to_html(md: &str, base_dir: &Path) -> String {
 
 /// `prefix`：標題錨點前綴（整本書時避免各章重複）；`font_pt`：數學式字級。
 pub fn doc_to_html(doc: &MdDoc, base_dir: &Path, prefix: &str, font_pt: f32) -> String {
-    let mut h = Html { doc, base_dir, prefix, font_pt, out: String::new() };
+    let image =
+        |url: &str| resolve_local_image(base_dir, url).and_then(|p| data_uri(&p)).unwrap_or_else(|| url.to_string());
+    doc_to_html_with(doc, &HtmlOptions { prefix, font_pt, ruby: false, image: &image })
+}
+
+/// [`doc_to_html_with`] 的選項。
+pub struct HtmlOptions<'a> {
+    /// 標題錨點前綴
+    pub prefix: &'a str,
+    /// 數學式字級（pt）
+    pub font_pt: f32,
+    /// 把 `｜漢字《かんじ》` 轉成 `<ruby>`
+    pub ruby: bool,
+    /// 圖片網址要換成什麼（內嵌、或改成網站上的網址）
+    pub image: &'a dyn Fn(&str) -> String,
+}
+
+/// 同 [`doc_to_html`]，但圖片的網址由呼叫端決定（網站版不內嵌圖片）。
+pub fn doc_to_html_with(doc: &MdDoc, opts: &HtmlOptions) -> String {
+    let prefix = opts.prefix;
+    let mut h = Html { doc, prefix, font_pt: opts.font_pt, ruby: opts.ruby, image: opts.image, out: String::new() };
     h.blocks(&doc.blocks);
     if !doc.footnotes.is_empty() {
         h.out.push_str("<section class=\"footnotes\"><hr><ol>\n");
@@ -80,9 +100,10 @@ pub fn doc_to_html(doc: &MdDoc, base_dir: &Path, prefix: &str, font_pt: f32) -> 
 
 struct Html<'a> {
     doc: &'a MdDoc,
-    base_dir: &'a Path,
     prefix: &'a str,
     font_pt: f32,
+    ruby: bool,
+    image: &'a dyn Fn(&str) -> String,
     out: String,
 }
 
@@ -253,6 +274,7 @@ impl Html<'_> {
 
     fn inline(&mut self, i: &Inline) {
         match i {
+            Inline::Text(t) if self.ruby => self.out.push_str(&super::novel::ruby_text(t)),
             Inline::Text(t) => self.out.push_str(&escape(t)),
             Inline::Code(t) => {
                 let _ = write!(self.out, "<code>{}</code>", escape(t));
@@ -283,8 +305,7 @@ impl Html<'_> {
                 self.out.push_str("</a>");
             }
             Inline::Image { url, alt, title, width, height } => {
-                let src =
-                    resolve_local_image(self.base_dir, url).and_then(|p| data_uri(&p)).unwrap_or_else(|| url.clone());
+                let src = (self.image)(url);
                 let mut attrs = String::new();
                 if let Some(w) = width {
                     let _ = write!(attrs, " width=\"{w}\"");
@@ -343,7 +364,7 @@ fn data_uri(path: &Path) -> Option<String> {
     Some(format!("data:{mime};base64,{}", base64(&bytes)))
 }
 
-pub(crate) fn base64(data: &[u8]) -> String {
+pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {

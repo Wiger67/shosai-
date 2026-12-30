@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/shosai-core", "crates/shosai", "crates/shosai-android"]
+members = ["crates/shosai-core", "crates/shosai", "crates/shosai-android", "crates/shosai-web"]
 
 [workspace.package]
 version = "0.1.0"

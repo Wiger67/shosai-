@@ -6,6 +6,7 @@ use crate::book::Layout;
 use crate::Result;
 
 pub mod html;
+pub mod novel;
 pub mod pdf;
 pub mod typst;
 

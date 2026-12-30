@@ -1,0 +1,31 @@
+# 路徑、帳號、埠號寫在同一個資料夾的 .env（從 .env.example 複製，不會提交到 git）
+# 在這個資料夾執行：docker compose up -d --build
+services:
+  shosai:
+    build:
+      context: ../..
+      dockerfile: crates/shosai-web/Dockerfile
+    restart: unless-stopped
+    user: "${SHOSAI_UID:-1000}:${SHOSAI_GID:-1000}"
+    # 下面的 ports 只開給主機自己（再由 Tailscale 轉出去），所以不需要密碼。
+    # tailnet 裡有別人的話，在 .env 設定 SHOSAI_WEB_PASSWORD，就要登入才能看。
+    command: ["--no-password"]
+    environment:
+      SHOSAI_WEB_PASSWORD: "${SHOSAI_WEB_PASSWORD:-}"
+    ports:
+      - "127.0.0.1:${SHOSAI_PORT:-8787}:8080"
+    # create_host_path: false：路徑打錯時直接報錯，不要讓 Docker 用 root 建一個空資料夾
+    volumes:
+      - type: bind
+        source: "${SHOSAI_BOOKS:?請在 .env 設定書庫資料夾}"
+        target: /books
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: "${SHOSAI_DATA:?請在 .env 設定進度資料夾}"
+        target: /data
+        bind: { create_host_path: false }
+    # 書齋只需要寫 /data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

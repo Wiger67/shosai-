@@ -1,0 +1,6 @@
+# 只放編譯需要的東西進去
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+**/.env

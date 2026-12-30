@@ -146,7 +146,8 @@ fn collect(entries: &[Entry], volume: Option<&str>, titles: &mut TitleCache, out
 const COVER_NAMES: &[&str] = &["cover", "封面", "表紙", "folder", "front"];
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
-fn find_cover(root: &Path) -> Option<PathBuf> {
+/// 資料夾裡的封面圖（名為 cover / 封面 / 表紙 的圖片）。
+pub fn find_cover(root: &Path) -> Option<PathBuf> {
     let rd = std::fs::read_dir(root).ok()?;
     let mut found: Vec<PathBuf> = rd
         .filter_map(|e| e.ok())
@@ -365,6 +366,13 @@ fn walk(inl: &[Inline], st: St, out: &mut Vec<Span>) {
             Inline::Html(_) => {}
         }
     }
+}
+
+/// 把一段文字依注音拆開（沒有注音時就是一段）。
+pub(crate) fn ruby_spans(t: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    push_ruby_text(t, St::default(), &mut out);
+    out
 }
 
 fn span(st: St) -> Span {

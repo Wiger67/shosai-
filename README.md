@@ -19,6 +19,7 @@
 - **LaTeX 數學式與 HackMD 語法**：`$...$`、`$$...$$`、`:::info` 提示框、`==螢光==`、`[TOC]`… 在 HackMD 寫的筆記可以直接搬過來
 - **中文優先**：中文字型依需求從系統載入、段落首行縮排、中文換行不多出空白
 - **Android 版**（實驗性）：同一份程式編成 APK，在手機上用書本模式看小說，見 [`crates/shosai-android`](crates/shosai-android)
+- **網站版**：書庫放在 homelab，用電腦、手機、平板的瀏覽器閱讀並同步進度，見 [`crates/shosai-web`](crates/shosai-web)
 
 | 閱讀模式 | 分割模式 |
 |---|---|
