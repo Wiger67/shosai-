@@ -25,6 +25,7 @@ mod scroll_map;
 mod shot;
 mod theme;
 mod tree;
+mod web_sync;
 mod window;
 
 /// 程式啟動時間（用於 `SHOSAI_STARTUP_TRACE` 量測啟動速度）。

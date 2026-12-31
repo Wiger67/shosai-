@@ -4758,7 +4758,9 @@ dependencies = [
  "notify",
  "rfd",
  "serde",
+ "serde_json",
  "shosai-core",
+ "ureq",
  "winit",
  "winresource",
 ]

@@ -479,11 +479,19 @@ struct Phone {
     shapes: Vec<egui::epaint::ClippedShape>,
     time: f64,
     dir: PathBuf,
+    /// 畫面大小（點）與每點幾個像素
+    screen: egui::Vec2,
+    ppp: f32,
 }
 
 impl Phone {
     /// 書庫裡有兩本書，各兩章。
     fn new(name: &str) -> Phone {
+        Phone::start(name, true)
+    }
+
+    /// `mobile` 為否時是桌面版：同樣的書庫、電腦的視窗大小。
+    fn start(name: &str, mobile: bool) -> Phone {
         let dir = std::env::temp_dir().join(format!("shosai-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for book in ["雨夜的茶館", "星海航路"] {
@@ -502,8 +510,8 @@ impl Phone {
         let device = FakeDevice::default();
         let startup = Startup {
             library: Some(dir.clone()),
-            mobile: true,
-            device: Some(Box::new(device.clone())),
+            mobile,
+            device: mobile.then(|| Box::new(device.clone()) as Box<dyn Device>),
             ..Default::default()
         };
         let mut app = ShosaiApp::new(&cc, startup);
@@ -520,6 +528,8 @@ impl Phone {
             shapes: Vec::new(),
             time: 0.0,
             dir,
+            screen: if mobile { PHONE } else { SCREEN },
+            ppp: if mobile { PHONE_PPP } else { 1.0 },
         };
         phone.settle();
         phone
@@ -529,12 +539,12 @@ impl Phone {
     fn step(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 30.0;
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PHONE)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
             time: Some(self.time),
             events,
             ..Default::default()
         };
-        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(PHONE_PPP);
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.ppp);
         self.app.raw_input_hook(&self.ctx, &mut input);
         let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut self.frame));
         self.textures.update(&mut out.textures_delta);
@@ -605,7 +615,7 @@ impl Phone {
     /// 把現在的畫面存成 `target/shots/` 裡的圖片。
     fn save(&self, name: &str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots").join(name);
-        let size = [(PHONE.x * PHONE_PPP) as usize, (PHONE.y * PHONE_PPP) as usize];
+        let size = [(self.screen.x * self.ppp) as usize, (self.screen.y * self.ppp) as usize];
         self.textures.save(&self.ctx, self.shapes.clone(), size, &path);
     }
 }
@@ -792,4 +802,245 @@ fn mobile_shots() {
     p.app.actions.push(Action::PickLibrary);
     p.settle();
     p.save("mobile-8-picker.png");
+}
+
+/// 假的書齋網站：規則和 `shosai-web` 的 `/api/progress` 一樣。
+/// 設定 `SHOSAI_WEB_BIN`（shosai-web 執行檔的路徑）時改用真的網站來測。
+struct Site {
+    url: String,
+    child: Option<std::process::Child>,
+    /// 假的網站：關掉之後一律回 502
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+type Stored = Arc<Mutex<std::collections::BTreeMap<String, web_sync::Position>>>;
+
+impl Site {
+    fn start(library: &Path) -> Site {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut child = None;
+        if let Some(bin) = std::env::var_os("SHOSAI_WEB_BIN") {
+            let addr = listener.local_addr().unwrap().to_string();
+            drop(listener);
+            let data = library.join(".web-data");
+            let mut cmd = std::process::Command::new(bin);
+            child = Some(cmd.arg(library).arg("--data").arg(data).args(["--listen", &addr]).spawn().unwrap());
+            for _ in 0..200 {
+                if std::net::TcpStream::connect(&addr).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            let (down, stored) = (down.clone(), Stored::default());
+            std::thread::spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    let (down, stored) = (down.clone(), stored.clone());
+                    std::thread::spawn(move || Self::serve(conn, &down, &stored));
+                }
+            });
+        }
+        Site { url, child, down }
+    }
+
+    fn serve(mut conn: std::net::TcpStream, down: &std::sync::atomic::AtomicBool, stored: &Stored) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+        let (mut first, mut len) = (String::new(), 0usize);
+        if reader.read_line(&mut first).is_err() {
+            return;
+        }
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        let (status, reply) = if down.load(std::sync::atomic::Ordering::Relaxed) {
+            (502, String::new())
+        } else if first.starts_with("GET") {
+            (200, serde_json::to_string(&*stored.lock().unwrap()).unwrap())
+        } else {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let (book, base) = (v["book"].as_str().unwrap().to_string(), v["base"].as_u64().unwrap());
+            let mut position: web_sync::Position = serde_json::from_value(v["position"].clone()).unwrap();
+            let mut all = stored.lock().unwrap();
+            let old = all.get(&book).cloned();
+            match old.clone().filter(|o| o.device != position.device && o.updated > base) {
+                Some(other) => (409, serde_json::to_string(&other).unwrap()),
+                None => {
+                    position.updated = old.map_or(1000, |o| o.updated + 1);
+                    let updated = position.updated;
+                    all.insert(book, position);
+                    (200, format!("{{\"updated\":{updated}}}"))
+                }
+            }
+        };
+        let _ =
+            write!(conn, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+    }
+
+    /// 網站上這本書的進度。
+    fn get(&self, book: &str) -> Option<web_sync::Position> {
+        web_sync::fetch(&self.url).unwrap().remove(book)
+    }
+
+    /// 手機在網站上讀到這裡（先看過最新的進度，所以一定收）。
+    fn phone_reads(&self, book: &str, chapter: &str, offset: u32) {
+        let base = self.get(book).map_or(0, |p| p.updated);
+        let position = web_sync::Position {
+            chapter: format!("{book}/{chapter}"),
+            offset,
+            total: 6000,
+            percent: 0.5,
+            book_title: book.into(),
+            chapter_title: "手機讀到的章".into(),
+            device: "phone".into(),
+            updated: 0,
+        };
+        web_sync::push(&self.url, book, base, &position).unwrap();
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Phone {
+    /// 一直跑到 `done` 成立（最多幾秒）。
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Phone) -> bool) {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !done(self) {
+            assert!(Instant::now() < end, "等不到：{what}");
+            self.step(Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn press(&mut self, key: Key) {
+        for pressed in [true, false] {
+            let modifiers = Modifiers::NONE;
+            self.step(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+        }
+        self.settle();
+    }
+}
+
+/// 桌面版和網站版的進度同步：翻頁就送出、別台讀過會問、重開書直接接著讀、斷線之後補送。
+#[test]
+fn desktop_syncs_reading_position_with_the_website() {
+    const BOOK: &str = "星海航路";
+    let mut p = Phone::start("web-sync", false);
+    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/msjh.ttc") {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("cjk".into(), egui::FontData::from_owned(bytes).into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("cjk".into());
+        p.ctx.set_fonts(fonts);
+    }
+    let site = Site::start(&p.dir);
+    let root = p.dir.join(BOOK);
+    let (one, two) = (root.join("1.md"), root.join("2.md"));
+    let on = |p: &Phone, chapter: &Path, offset: usize| p.app.novel.as_ref().is_some_and(|n| n.shows(chapter, offset));
+    let focus = |p: &mut Phone| p.step(vec![Event::WindowFocused(true)]);
+    let asked = |p: &Phone| p.app.web.offer().is_some();
+
+    // 沒設網址：什麼都不送
+    p.app.open_novel(&root, Some(&one));
+    p.settle();
+    assert!(site.get(BOOK).is_none() && p.app.web.status(&p.app.settings.web).is_none());
+
+    // 設了網址：現在的位置與之後翻的頁都送出去
+    p.app.settings.web.set_url(&site.url);
+    p.until("第一次送出", |_| site.get(BOOK).is_some_and(|r| r.chapter == "星海航路/1.md"));
+    p.press(Key::PageDown);
+    p.press(Key::PageDown);
+    let here = p.page().unwrap();
+    assert!(here.1 > 0, "turned the page");
+    p.until("翻頁後送出", |_| site.get(BOOK).is_some_and(|r| r.offset as usize == here.1));
+    let sent = site.get(BOOK).unwrap();
+    assert!(sent.device.starts_with("desktop-") && sent.percent > 0.0 && sent.chapter_title == "第一章　出發");
+
+    // 手機往後讀；回到視窗時問，不自己跳
+    site.phone_reads(BOOK, "2.md", 900);
+    focus(&mut p);
+    p.until("回到視窗後的提示", asked);
+    assert_eq!(p.page(), Some(here.clone()), "asks instead of moving");
+    p.settle();
+    p.save("web-offer.png");
+    (p.app.show_settings, p.app.settings_tab) = (true, SettingsTab::Library);
+    p.settle();
+    p.save("web-settings.png");
+    p.app.show_settings = false;
+    p.settle();
+    p.tap_text("跳過去");
+    assert!(on(&p, &two, 900) && !asked(&p), "jumps to where the phone was");
+    p.until("跳過去之後送出", |_| site.get(BOOK).is_some_and(|r| r.device == sent.device && r.offset == 900));
+
+    // 沒有注意到手機又讀過了就翻頁：網站不收，改成問；選「留在這裡」才以這台為準
+    site.phone_reads(BOOK, "1.md", 100);
+    p.press(Key::PageDown);
+    let here = p.page().unwrap();
+    p.until("衝突的提示", asked);
+    assert_eq!(site.get(BOOK).unwrap().device, "phone", "the phone's position is not overwritten");
+    p.settle();
+    p.tap_text("留在這裡");
+    p.until("留在這裡之後送出", |_| site.get(BOOK).is_some_and(|r| r.offset as usize == here.1));
+    assert_eq!(p.page(), Some(here));
+
+    // 關上書之後手機往回讀；再打開時直接接著手機的位置，不用問
+    p.until("都送完了", |p| !p.app.settings.web.waiting());
+    p.app.close_novel(false);
+    p.settle();
+    site.phone_reads(BOOK, "1.md", 1200);
+    p.app.open_novel(&root, None);
+    p.until("接著手機的位置", |p| on(p, &one, 1200));
+    p.settle();
+    assert!(!asked(&p));
+
+    // 網站連不上：照常翻頁，進度留在設定檔裡；重新啟動、連上之後補送
+    if site.child.is_none() {
+        site.down.store(true, std::sync::atomic::Ordering::Relaxed);
+        p.press(Key::PageDown);
+        let here = p.page().unwrap();
+        p.until("顯示連不上", |p| p.app.web.status(&p.app.settings.web).is_some_and(|(_, failed)| failed));
+        p.app.close_novel(false);
+        let mut saved = MemoryStorage::default();
+        p.app.save(&mut saved);
+        let mut cc = eframe::CreationContext::_new_kittest(p.ctx.clone());
+        cc.storage = Some(&saved);
+        p.app = ShosaiApp::new(&cc, Startup::default());
+        site.down.store(false, std::sync::atomic::Ordering::Relaxed);
+        p.until("連上之後補送", |_| site.get(BOOK).is_some_and(|r| r.offset as usize == here.1));
+    }
+
+    // 剛翻完頁就關掉程式：關閉前送完
+    p.app.open_novel(&root, Some(&two));
+    p.until("換章送出", |_| site.get(BOOK).is_some_and(|r| r.chapter == "星海航路/2.md"));
+    p.press(Key::End);
+    p.press(Key::PageUp);
+    let here = p.page().unwrap();
+    p.app.web.quit(&mut p.app.settings.web);
+    assert_eq!(site.get(BOOK).unwrap().offset as usize, here.1);
+    assert!(!p.app.settings.web.waiting());
+}
+
+/// 真的連到網站（HTTPS 憑證、網址）讀一次進度，只讀不寫：
+/// `SHOSAI_WEB_URL=https://… cargo test -p shosai reads_a_real_site -- --ignored`
+#[test]
+#[ignore = "needs a running website"]
+fn reads_a_real_site() {
+    let url = std::env::var("SHOSAI_WEB_URL").expect("SHOSAI_WEB_URL");
+    println!("{} 本書有進度", web_sync::fetch(&url).unwrap().len());
 }

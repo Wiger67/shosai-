@@ -184,6 +184,19 @@ struct Layout {
 }
 
 impl Layout {
+    /// 第 `offset` 個字在第幾頁。
+    fn page_of(&self, offset: usize) -> usize {
+        let mut best = 0;
+        for (i, p) in self.pages.iter().enumerate() {
+            match p.first_src(&self.lines) {
+                Some(s) if s <= offset => best = i,
+                Some(_) => break,
+                None => {}
+            }
+        }
+        best
+    }
+
     /// 連續捲動的長條裡依序的每一行：（行的上緣在長條上的位置，那一行）。不是長條的話沒有東西。
     fn strip_lines(&self) -> impl Iterator<Item = (f32, &Line)> + '_ {
         let blocks = self.strip.iter().flat_map(|s| &s.blocks);
@@ -299,6 +312,8 @@ pub struct NovelView {
     /// 要不要播翻頁動畫（設定），以及這一幀是不是按住按鍵連續翻（不播）
     animate: bool,
     hurry: bool,
+    /// 現在是不是左右兩頁並排
+    spread: bool,
     /// 目前這一章的內容（路徑、修改時間、段落）
     blocks: Option<(PathBuf, Option<SystemTime>, Vec<NBlock>)>,
     pub show_toc: bool,
@@ -363,6 +378,7 @@ impl NovelView {
             turned_at: f64::NEG_INFINITY,
             animate: true,
             hurry: false,
+            spread: false,
             blocks: None,
             show_toc: false,
             compact: false,
@@ -438,7 +454,12 @@ impl NovelView {
                     }
                     last
                 }
-                None => l.pages.get(self.page).and_then(|p| p.first_src(&l.lines)).unwrap_or(0),
+                // 插圖頁沒有字：用後面第一頁文字的位置（沒有的話用前面的）
+                None => {
+                    let at = self.page.min(l.pages.len());
+                    let src = |p: &Page| p.first_src(&l.lines);
+                    l.pages[at..].iter().find_map(src).or_else(|| l.pages[..at].iter().rev().find_map(src)).unwrap_or(0)
+                }
             },
             None => match self.want {
                 Want::Offset(o) => o,
@@ -646,18 +667,29 @@ impl NovelView {
         self.page = match self.want {
             Want::First => 0,
             Want::Last => n - 1,
-            Want::Offset(o) => {
-                let mut best = 0;
-                for (i, p) in l.pages.iter().enumerate() {
-                    match p.first_src(&l.lines) {
-                        Some(s) if s <= o => best = i,
-                        Some(_) => break,
-                        None => {}
-                    }
-                }
-                best
-            }
+            Want::Offset(o) => l.page_of(o),
         };
+    }
+
+    /// 畫面上現在看得到這一章的第 `offset` 個字嗎？（還沒排版時看不出來，當成看得到）
+    pub fn shows(&self, chapter: &Path, offset: usize) -> bool {
+        if self.current_chapter() != Some(chapter) {
+            return false;
+        }
+        let Some(l) = &self.layout else { return true };
+        if l.strip.is_some() {
+            return self.offset() == offset;
+        }
+        let page = l.page_of(offset);
+        // 插圖頁記的是旁邊那一頁文字的位置
+        self.offset() == offset || (self.page..self.page + self.step(self.spread)).contains(&page)
+    }
+
+    /// 跳到某一章的第 `offset` 個字。
+    pub fn goto(&mut self, chapter: &Path, offset: usize) -> bool {
+        let Some(i) = self.book.index_of(chapter) else { return false };
+        self.go(Unit::Chapter(i), Want::Offset(offset));
+        true
     }
 
     // -----------------------------------------------------------------------
@@ -727,7 +759,7 @@ impl NovelView {
     }
 
     /// 全書進度（0–1）。字數統計好了就依字數計算（章節長短不一時才準），否則先以章數估計。
-    fn progress(&self) -> f32 {
+    pub fn progress(&self) -> f32 {
         let n = self.book.chapters.len().max(1) as f32;
         let pages = self.layout.as_ref().map(|l| l.pages.len()).unwrap_or(1).max(1) as f32;
         match self.unit {
@@ -960,6 +992,7 @@ impl NovelView {
         let content = vec2(page_w - 2.0 * margin.x, page_h - 2.0 * margin.y);
 
         self.ensure_layout(ui, content, prefs);
+        self.spread = spread;
         if spread {
             self.page &= !1;
         }

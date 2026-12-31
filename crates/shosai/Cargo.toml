@@ -14,10 +14,13 @@ serde = { version = "1", features = ["derive"] }
 hayro = { version = "0.7", optional = true }
 # 監看書庫資料夾：有檔案新增、刪除時自動更新檔案樹
 notify = "8.2"
+serde_json = "1"
 
 # 系統的檔案對話框（Android 沒有對應的實作）
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
+# 和網站版同步閱讀進度
+ureq = "3"
 
 # Android 版：用 NativeActivity（不需要 Java 程式碼）
 [target.'cfg(target_os = "android")'.dependencies]

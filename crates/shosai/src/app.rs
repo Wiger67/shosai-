@@ -21,6 +21,7 @@ use crate::pdf_view::{Fit, PdfView};
 use crate::scroll_map;
 use crate::theme::{self, Palette};
 use crate::tree::{self, DragItem, Place, TreeCtx, TreeNav};
+use crate::web_sync::{self, web_path, WebSettings, WebSync};
 
 /// 啟動時要做的事。桌面版只有 `open`，其餘是手機版用的。
 #[derive(Default)]
@@ -144,6 +145,8 @@ struct Settings {
     novel_open: Option<PathBuf>,
     /// 手機版：書庫是使用者自己選的（否則每次啟動都自動找）
     library_picked: bool,
+    /// 和網站版同步閱讀進度
+    web: WebSettings,
 }
 
 impl Default for Settings {
@@ -174,6 +177,7 @@ impl Default for Settings {
             novel: NovelPrefs::default(),
             novel_pos: HashMap::new(),
             novel_open: None,
+            web: WebSettings::default(),
             library_picked: false,
         }
     }
@@ -395,6 +399,10 @@ pub struct ShosaiApp {
     watcher: Option<FsWatcher>,
     /// 書本模式
     novel: Option<NovelView>,
+    /// 和網站版同步閱讀進度
+    web: WebSync,
+    /// 設定頁裡正在輸入、還沒套用的網址
+    web_url_draft: Option<String>,
     /// 視窗的位置、大小與是否最大化
     window: crate::window::WindowMemory,
     /// 手機上才有的功能
@@ -579,6 +587,8 @@ impl ShosaiApp {
             order: CustomOrder::default(),
             watcher: None,
             novel: None,
+            web: WebSync::default(),
+            web_url_draft: None,
             window: crate::window::WindowMemory::load(cc.storage),
             device,
             files_access: None,
@@ -718,6 +728,10 @@ impl ShosaiApp {
         }
         self.save_current();
         let saved = self.settings.novel_pos.get(root).cloned();
+        match self.library.as_ref().and_then(|l| web_path(&l.root, root)) {
+            Some(book) => self.web.opened(&self.settings.web, book, saved.clone(), chapter.is_some()),
+            None => self.web.closed(),
+        }
         let at = match chapter {
             Some(c) => match saved {
                 // 指定的章就是上次讀的那章 → 回到上次的位置
@@ -752,6 +766,115 @@ impl ShosaiApp {
             }
             None => self.close_novel(false),
         }
+    }
+
+    /// 和網站版同步閱讀進度：翻了頁就送出去；別的裝置讀到更後面，就接著讀或問要不要跳過去。
+    fn sync_web(&mut self, ctx: &egui::Context) {
+        let (gained, lost, closing) = ctx.input(|i| {
+            let focus = |on| i.raw.events.contains(&egui::Event::WindowFocused(on));
+            (focus(true), focus(false), i.viewport().close_requested())
+        });
+        if gained {
+            self.web.refresh();
+        }
+        if lost {
+            self.web.flush();
+        }
+        if self.novel.is_none() {
+            self.web.closed();
+        } else if self.settings.web.enabled() {
+            let still = match (self.web.mark(), self.novel.as_ref().and_then(|n| n.position())) {
+                (Some((chapter, offset)), Some(_)) => self.novel.as_ref().is_some_and(|n| n.shows(chapter, *offset)),
+                // 在封面或目錄頁：沒有位置可以送
+                (_, None) => true,
+                (None, Some(_)) => false,
+            };
+            if !still {
+                self.web_moved();
+            }
+        }
+        match self.web.poll(&mut self.settings.web, ctx) {
+            Some(web_sync::Event::Missing) => self.web_moved(),
+            Some(web_sync::Event::Newer(remote)) => self.web_newer(remote),
+            None => {}
+        }
+        if closing {
+            self.web.quit(&mut self.settings.web);
+        }
+    }
+
+    /// 把現在的位置排進去等著送。
+    fn web_moved(&mut self) {
+        let (Some(lib), Some(n)) = (&self.library, &self.novel) else { return };
+        let Some((path, offset)) = n.position() else { return };
+        let Some(chapter) = web_path(&lib.root, &path) else { return };
+        let title = n.book.index_of(&path).map(|i| n.book.chapters[i].title.clone()).unwrap_or_default();
+        let position = web_sync::Position {
+            chapter,
+            offset: offset as u32,
+            percent: n.progress(),
+            book_title: n.book.title.clone(),
+            chapter_title: title,
+            ..Default::default()
+        };
+        self.web.moved(&mut self.settings.web, (path, offset), position);
+    }
+
+    /// 網站的章節路徑 → 這本書裡的檔案。
+    fn web_chapter(&self, remote: &web_sync::Position) -> Option<PathBuf> {
+        let (lib, n) = (self.library.as_ref()?, self.novel.as_ref()?);
+        let same = |p: &&PathBuf| web_path(&lib.root, p).as_ref() == Some(&remote.chapter);
+        n.book.chapters.iter().map(|c| &c.path).find(same).cloned()
+    }
+
+    /// 別的裝置後來讀到 `remote`。
+    fn web_newer(&mut self, remote: web_sync::Position) {
+        let Some(path) = self.web_chapter(&remote) else {
+            // 停在封面，或這台還沒有那一章（檔案還沒同步過來）：沒辦法跳過去
+            self.web.ask(&mut self.settings.web, remote);
+            self.web.stay(&mut self.settings.web);
+            return;
+        };
+        let offset = remote.offset as usize;
+        let Some(n) = self.novel.as_mut() else { return };
+        // 還在封面的話不算同一個地方
+        if n.shows(&path, offset) || (self.web.follows() && n.goto(&path, offset)) {
+            self.web.adopt(&mut self.settings.web, (path, offset), &remote);
+        } else {
+            self.web.ask(&mut self.settings.web, remote);
+        }
+    }
+
+    /// 「別的裝置讀到這裡，要跳過去嗎？」
+    fn web_offer(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(remote) = self.web.offer().cloned() else { return };
+        let (mut jump, mut stay) = (false, false);
+        egui::Area::new(egui::Id::unique("web-offer"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let percent = (remote.percent * 100.0).round();
+                        ui.label(format!("另一台裝置讀到「{}」{percent}%", remote.chapter_title));
+                        let go = egui::Button::new(RichText::new("跳過去").color(Color32::WHITE)).fill(pal.accent);
+                        jump = ui.add(go).clicked();
+                        stay = ui.button("留在這裡").clicked();
+                    });
+                });
+            });
+        if !jump && !stay {
+            return;
+        }
+        self.web.stay(&mut self.settings.web);
+        if let (true, Some(path)) = (jump, self.web_chapter(&remote)) {
+            let offset = remote.offset as usize;
+            if self.novel.as_mut().is_some_and(|n| n.goto(&path, offset)) {
+                // 提示出現之後可能又翻過頁、已經送出去了，所以把這個位置再送一次
+                self.web.moved(&mut self.settings.web, (path, offset), remote);
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// 結束書本模式；`open_chapter` 時把正在讀的那一章開進一般的閱讀畫面。
@@ -1595,6 +1718,11 @@ impl ShosaiApp {
                 ui.label(RichText::new(left).small().color(pal.weak));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(right).small().color(pal.weak));
+                    if let Some((text, failed)) = self.web.status(&self.settings.web) {
+                        let short = if failed { "進度未同步" } else { &text };
+                        let color = if failed { ui.visuals().error_fg_color } else { pal.weak };
+                        ui.label(RichText::new(short).small().color(color)).on_hover_text(&text);
+                    }
                 });
                 return;
             }
@@ -2867,6 +2995,9 @@ impl ShosaiApp {
                 if !self.settings.recent_libraries.is_empty() && ui.button("清除紀錄").clicked() {
                     self.settings.recent_libraries.clear();
                 }
+                if !self.mobile {
+                    self.web_settings(ui, pal);
+                }
                 heading(ui, "Nextcloud 同步");
                 #[cfg(feature = "nextcloud")]
                 {
@@ -2891,6 +3022,35 @@ impl ShosaiApp {
                 }
             }
         }
+    }
+
+    /// 設定頁：和網站版同步閱讀進度。
+    fn web_settings(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.add_space(4.0);
+        ui.label(RichText::new("和網站版同步閱讀進度").strong().size(15.0));
+        let web = &mut self.settings.web;
+        let draft = self.web_url_draft.get_or_insert_with(|| web.url.clone());
+        ui.horizontal(|ui| {
+            ui.label("網址");
+            let hint = "https://機器名稱.xxx.ts.net";
+            let done = ui.add(egui::TextEdit::singleline(draft).hint_text(hint).desired_width(300.0)).lost_focus();
+            if ui.button("套用").clicked() || done {
+                web.set_url(draft);
+                *draft = web.url.clone();
+                self.web.refresh();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("密碼");
+            let edit = egui::TextEdit::singleline(&mut web.password).password(true).hint_text("沒有設定就留空");
+            ui.add(edit.desired_width(300.0));
+        });
+        if let Some((text, failed)) = self.web.status(web) {
+            let color = if failed { ui.visuals().error_fg_color } else { pal.weak };
+            ui.label(RichText::new(text).small().color(color));
+        }
+        let about = "在書本模式翻頁後，位置會送到書齋網站版；打開書、回到這個視窗時會查別的裝置讀到哪裡。書庫要和網站的是同一個（資料夾名稱相同）。網址留空就不同步。密碼以明文存在設定檔裡。";
+        ui.label(RichText::new(about).small().color(pal.weak));
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
@@ -3306,6 +3466,8 @@ impl eframe::App for ShosaiApp {
         self.handle_view_events(&ctx);
         self.process_actions(&ctx);
         self.poll_sync();
+        self.sync_web(&ctx);
+        self.web_offer(&ctx, &pal);
 
         // 自動儲存
         if let Some(doc) = &self.doc {
